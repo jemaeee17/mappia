@@ -1,0 +1,142 @@
+@import "@fontsource/plus-jakarta-sans/400.css";
+@import "@fontsource/plus-jakarta-sans/500.css";
+@import "@fontsource/plus-jakarta-sans/600.css";
+@import "@fontsource/plus-jakarta-sans/700.css";
+@import "@fontsource/plus-jakarta-sans/800.css";
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 30 20% 99%;
+    --foreground: 220 20% 15%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 220 20% 15%;
+
+    --popover: 0 0% 100%;
+    --popover-foreground: 220 20% 15%;
+
+    --primary: 16 100% 65%;
+    --primary-foreground: 0 0% 100%;
+
+    --secondary: 180 100% 25%;
+    --secondary-foreground: 0 0% 100%;
+
+    --muted: 30 15% 95%;
+    --muted-foreground: 220 10% 45%;
+
+    --accent: 16 100% 95%;
+    --accent-foreground: 16 100% 45%;
+
+    --destructive: 0 84% 60%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 30 15% 90%;
+    --input: 30 15% 90%;
+    --ring: 16 100% 65%;
+
+    --radius: 1rem;
+
+    /* Custom tokens */
+    --orange-glow: 0 8px 32px hsl(16 100% 65% / 0.3);
+    --teal-glow: 0 8px 32px hsl(180 100% 25% / 0.3);
+    --card-shadow: 0 4px 24px hsl(220 20% 15% / 0.08);
+    --card-shadow-hover: 0 12px 40px hsl(220 20% 15% / 0.12);
+  }
+
+  .dark {
+    --background: 220 20% 10%;
+    --foreground: 30 20% 98%;
+
+    --card: 220 20% 14%;
+    --card-foreground: 30 20% 98%;
+
+    --popover: 220 20% 14%;
+    --popover-foreground: 30 20% 98%;
+
+    --primary: 16 100% 65%;
+    --primary-foreground: 0 0% 100%;
+
+    --secondary: 180 100% 35%;
+    --secondary-foreground: 0 0% 100%;
+
+    --muted: 220 15% 20%;
+    --muted-foreground: 220 10% 60%;
+
+    --accent: 16 100% 20%;
+    --accent-foreground: 16 100% 75%;
+
+    --destructive: 0 62% 30%;
+    --destructive-foreground: 0 0% 100%;
+
+    --border: 220 15% 22%;
+    --input: 220 15% 22%;
+    --ring: 16 100% 65%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-family: "Plus Jakarta Sans", system-ui, sans-serif;
+  }
+}
+
+@layer utilities {
+  .text-gradient-primary {
+    @apply bg-gradient-to-r from-primary to-secondary bg-clip-text text-transparent;
+  }
+  
+  .shadow-orange {
+    box-shadow: var(--orange-glow);
+  }
+  
+  .shadow-teal {
+    box-shadow: var(--teal-glow);
+  }
+  
+  .shadow-card {
+    box-shadow: var(--card-shadow);
+  }
+  
+  .shadow-card-hover {
+    box-shadow: var(--card-shadow-hover);
+  }
+}
+
+@layer components {
+  .btn-app-store {
+    @apply inline-flex items-center gap-3 rounded-xl bg-foreground px-5 py-3 text-background transition-all duration-300 hover:scale-105 hover:shadow-lg;
+  }
+  
+  .service-card {
+    @apply relative overflow-hidden rounded-2xl bg-card p-6 shadow-card transition-all duration-300 hover:-translate-y-2 hover:shadow-card-hover;
+  }
+  
+  .nav-link {
+    @apply relative text-muted-foreground transition-colors duration-200 hover:text-foreground;
+  }
+  
+  .nav-link::after {
+    @apply absolute -bottom-1 left-0 h-0.5 w-0 bg-primary transition-all duration-300 content-[''];
+  }
+  
+  .nav-link:hover::after {
+    @apply w-full;
+  }
+  
+  .mobile-nav-item {
+    @apply flex flex-col items-center gap-1 text-xs text-muted-foreground transition-colors duration-200;
+  }
+  
+  .mobile-nav-item.active {
+    @apply text-primary;
+  }
+}
