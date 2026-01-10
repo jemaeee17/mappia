@@ -26,6 +26,24 @@ const User = sequelize.define("User", {
     type: DataTypes.ENUM("admin", "restaurant", "rider", "customer"),
     defaultValue: "customer",
   },
+  approvalStatus: {
+    type: DataTypes.STRING,
+    allowNull: false,
+    defaultValue: "pending",
+    field: "approval_status",
+  },
+  latitude: {
+    type: DataTypes.DECIMAL(10, 7), 
+    allowNull: true,
+  },
+  longitude: {
+    type: DataTypes.DECIMAL(10, 7),
+    allowNull: true,
+  },
+  city: {
+    type: DataTypes.STRING,
+    allowNull: true,
+  },
 }, {
   hooks: {
     beforeCreate: async (user) => {

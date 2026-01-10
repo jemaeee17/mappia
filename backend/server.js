@@ -2,25 +2,34 @@ const express = require("express");
 const cors = require("cors");
 require("dotenv").config();
 
+
 const { connectDB, sequelize } = require("./config/db");
+
 
 const authRoutes = require("./routes/authRoutes");
 const adminRoutes = require("./routes/adminRoutes");
 const restaurantRoutes = require("./routes/restaurantRoutes");
 const riderRoutes = require("./routes/riderRoutes");
 const customerRoutes = require("./routes/customerRoutes");
+const menuRoutes = require('./routes/menuRoutes');
+const orderRoutes = require('./routes/orderRoutes');
 
 const app = express();
 
 // Middleware
-app.use(cors());
+app.use(cors({
+  origin: "http://localhost:8080",
+  credentials: true
+}));
 app.use(express.json());
 
 app.use("/api/auth", authRoutes); 
 app.use("/api/admin", adminRoutes);
-app.use("/api/restaurant", restaurantRoutes);
+app.use("/api/restaurants", restaurantRoutes);
 app.use("/api/rider", riderRoutes);
 app.use("/api/customer", customerRoutes);
+app.use('/api/menu', menuRoutes);
+app.use('/api/orders', orderRoutes);
 
 // Test route
 app.get("/", (req, res) => {

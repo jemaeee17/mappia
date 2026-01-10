@@ -1,44 +1,428 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { useMappia } from '../context/MockContext';
+import axios from 'axios';
 import { ShoppingBag, Star, Clock, Plus, MapPin, Search, ChevronLeft, Minus, Receipt, Calendar, Users, X, ArrowRight, Flame, Tag, Award, Truck, Shield, Menu as MenuIcon } from 'lucide-react';
 
-export default function CustomerDashboard() {
-  const { restaurants, addToCart, cart, placeOrder, orders, user } = useMappia();
-  const [selectedRes, setSelectedRes] = useState(null);
-  const [showCart, setShowCart] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [windowWidth, setWindowWidth] = useState(typeof window !== 'undefined' ? window.innerWidth : 1024);
-  
-  // New States
-  const [priceFilter, setPriceFilter] = useState('all'); 
-  const [showBookingModal, setShowBookingModal] = useState(false);
-  const [bookingData, setBookingData] = useState({ date: '', time: '', guests: 2, name: '' });
-  
-  // STATE FOR ACCORDION (Expand/Collapse Order Details)
-  const [expandedOrderId, setExpandedOrderId] = useState(null);
-
-  // Responsive breakpoints for screens below 300px
-  const breakpoints = {
-    xxs: 300,   // Extra extra small phones
-    xs: 480,    // Extra small phones
-    sm: 640,    // Small phones
-    md: 768,    // Tablets
-    lg: 1024,   // Laptops
-    xl: 1280,   // Desktops
-    '2xl': 1536 // Large desktops
+export default function CustomerDashboard({ userToken: propUserToken }) {
+  // Helper function to get token from localStorage (for persistence across refreshes)
+  const getToken = () => {
+    // First try prop, then localStorage
+    if (propUserToken) return propUserToken;
+    const storedToken = localStorage.getItem("token");
+    return storedToken || null;
   };
 
-  // Handle window resize with debouncing
+  const [userToken, setUserToken] = useState(getToken);
+
+  // Update token when localStorage changes (e.g., after login or refresh)
+  useEffect(() => {
+    const storedToken = localStorage.getItem("token");
+    if (storedToken && storedToken !== userToken) {
+      console.log('Token updated from localStorage');
+      setUserToken(storedToken);
+    } else if (!storedToken && userToken) {
+      // Token was removed from localStorage
+      setUserToken(null);
+    }
+  }, []); // Run once on mount to sync with localStorage
+
+  // Re-check token periodically to catch updates
+  useEffect(() => {
+    const interval = setInterval(() => {
+      const storedToken = localStorage.getItem("token");
+      if (storedToken !== userToken) {
+        setUserToken(storedToken);
+      }
+    }, 2000); // Check every 2 seconds
+    return () => clearInterval(interval);
+  }, [userToken]);
+
+  const [restaurants, setRestaurants] = useState([]);
+  const [orders, setOrders] = useState([]);
+  
+  // Load cart from localStorage on mount
+  const [cart, setCart] = useState(() => {
+    try {
+      const savedCart = localStorage.getItem('mappia_cart');
+      return savedCart ? JSON.parse(savedCart) : [];
+    } catch (err) {
+      console.error('Error loading cart from localStorage:', err);
+      return [];
+    }
+  });
+  
+  const [selectedRes, setSelectedRes] = useState(null);
+  const [showCart, setShowCart] = useState(false);
+  const [showBookingModal, setShowBookingModal] = useState(false);
+  const [showCheckoutForm, setShowCheckoutForm] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState('online'); // 'online' or 'cash'
+  const [searchQuery, setSearchQuery] = useState('');
+  const [priceFilter, setPriceFilter] = useState('all');
+  const [expandedOrderId, setExpandedOrderId] = useState(null);
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [isLoadingRestaurants, setIsLoadingRestaurants] = useState(true);
+  const [checkoutAddress, setCheckoutAddress] = useState({
+    street: '',
+    city: '',
+    state: '',
+    zipCode: '',
+    phone: '',
+    deliveryInstructions: ''
+  });
+
+  // Save cart to localStorage whenever it changes
+  useEffect(() => {
+    try {
+      localStorage.setItem('mappia_cart', JSON.stringify(cart));
+    } catch (err) {
+      console.error('Error saving cart to localStorage:', err);
+    }
+  }, [cart]);
+
+  // Debug: Track paymentMethod changes
+  useEffect(() => {
+    console.log('Payment method changed to:', paymentMethod);
+  }, [paymentMethod]);
+
+  // Debug: Track checkout form state
+  useEffect(() => {
+    console.log('Checkout form show state changed to:', showCheckoutForm);
+  }, [showCheckoutForm]);
+
+  // Prevent body scroll when cart is open
+  useEffect(() => {
+    if (showCart || showCheckoutForm) {
+      document.body.style.overflow = 'hidden';
+    } else {
+      document.body.style.overflow = '';
+    }
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, [showCart, showCheckoutForm]);
+  const [location, setLocation] = useState({
+    latitude: null,
+    longitude: null,
+    city: "",
+  });
+
+  const [windowWidth, setWindowWidth] = useState(
+    typeof window !== 'undefined' ? window.innerWidth : 1024
+  );
+
+  useEffect(() => {
+    const handleResize = () => setWindowWidth(window.innerWidth);
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, []);
+
+  const isExtraSmall = windowWidth < 480;
+  const isSmall = windowWidth < 640;
+  //const isMobile = windowWidth < 768;
+  const isTablet = windowWidth >= 768 && windowWidth < 1024;
+  const isDesktop = windowWidth >= 1024;
+
+
+  const [bookingData, setBookingData] = useState({
+    date: '',
+    time: '',
+    guests: 2,
+    name: ''
+  });
+
+  /* ---------------- FETCH DATA ---------------- */
+
+  useEffect(() => {
+    // Fetch restaurants (public endpoint - no auth needed)
+    const fetchRestaurants = async () => {
+      try {
+        setIsLoadingRestaurants(true);
+        console.log('Fetching restaurants from API...');
+        // Fetch approved restaurants (public endpoint, no auth needed)
+        const resRestaurants = await axios.get('http://localhost:5000/api/restaurants', {
+          timeout: 10000 // 10 second timeout
+        });
+        console.log('Restaurants API response:', resRestaurants.data);
+        console.log('Number of restaurants received:', resRestaurants.data?.length || 0);
+        const restaurantsData = Array.isArray(resRestaurants.data) ? resRestaurants.data : [];
+        setRestaurants(restaurantsData);
+        console.log('Restaurants state updated with', restaurantsData.length, 'restaurants');
+      } catch (err) {
+        console.error('Error fetching restaurants:', err);
+        console.error('Error details:', err.response?.data || err.message);
+        console.error('Full error:', err);
+        // Still set empty array to prevent UI errors
+        setRestaurants([]);
+      } finally {
+        setIsLoadingRestaurants(false);
+      }
+    };
+
+    // Fetch user orders (only if token exists)
+    const fetchOrders = async () => {
+      const token = localStorage.getItem("token") || userToken;
+      if (!token) return;
+
+      try {
+        const resOrders = await axios.get('http://localhost:5000/api/orders/my-orders', {
+          headers: { Authorization: `Bearer ${token}` },
+          timeout: 10000
+        });
+        setOrders(resOrders.data || []);
+      } catch (orderErr) {
+        console.log('Orders endpoint not available yet:', orderErr.message);
+        setOrders([]);
+      }
+    };
+
+    fetchRestaurants();
+    fetchOrders();
+  }, [userToken]); // Still include userToken in dependencies for orders
+
+  useEffect(() => {
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        async (position) => {
+          const { latitude, longitude } = position.coords;
+          setLocation({ ...location, latitude, longitude });
+
+          // Optional: Reverse geocoding to get city/region
+          try {
+            const res = await fetch(
+              `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}`
+            );
+            const data = await res.json();
+            setLocation(prev => ({
+              ...prev,
+              city: data.address.city || data.address.town || data.address.village || ""
+            }));
+          } catch (err) {
+            console.error('Error fetching city name:', err);
+          }
+        },
+        (error) => {
+          console.error('Error getting location:', error);
+        }
+      );
+    } else {
+      console.log('Geolocation not supported');
+    }
+  }, []);
+
+  /* ---------------- CART ---------------- */
+
+  const addToCart = (item, restaurantId) => {
+    // Check if cart already has items from a different restaurant
+    if (cart.length > 0 && cart[0].restaurantId !== restaurantId) {
+      const currentRestaurantName = restaurants.find(r => r.id === cart[0].restaurantId)?.name || 'previous restaurant';
+      const newRestaurantName = restaurants.find(r => r.id === restaurantId)?.name || 'new restaurant';
+      
+      if (!window.confirm(
+        `You have items from ${currentRestaurantName} in your cart. ` +
+        `Do you want to start a new order from ${newRestaurantName}? This will clear your current cart.`
+      )) {
+        return;
+      }
+      // Clear cart and add new item
+      const newCart = [{ ...item, restaurantId, quantity: 1 }];
+      setCart(newCart);
+      try {
+        localStorage.setItem('mappia_cart', JSON.stringify(newCart));
+      } catch (err) {
+        console.error('Error saving cart:', err);
+      }
+      return;
+    }
+
+    // Check if item already exists in cart
+    const existingItemIndex = cart.findIndex(cartItem => cartItem.id === item.id);
+    
+    let updatedCart;
+    if (existingItemIndex >= 0) {
+      // Increase quantity if item exists
+      updatedCart = cart.map((cartItem, idx) => 
+        idx === existingItemIndex 
+          ? { ...cartItem, quantity: (cartItem.quantity || 1) + 1 }
+          : cartItem
+      );
+    } else {
+      // Add new item with quantity 1
+      updatedCart = [...cart, { ...item, restaurantId, quantity: 1 }];
+    }
+    
+    setCart(updatedCart);
+    // Save to localStorage
+    try {
+      localStorage.setItem('mappia_cart', JSON.stringify(updatedCart));
+    } catch (err) {
+      console.error('Error saving cart:', err);
+    }
+  };
+
+  const updateCartItemQuantity = (itemId, change) => {
+    setCart(prev => {
+      const updated = prev.map(item => {
+        if (item.id === itemId) {
+          const newQuantity = (item.quantity || 1) + change;
+          if (newQuantity <= 0) return null; // Remove item if quantity is 0
+          return { ...item, quantity: newQuantity };
+        }
+        return item;
+      }).filter(item => item !== null); // Remove null items
+      // Save to localStorage
+      try {
+        localStorage.setItem('mappia_cart', JSON.stringify(updated));
+      } catch (err) {
+        console.error('Error saving cart:', err);
+      }
+      return updated;
+    });
+  };
+
+  const removeFromCart = (itemId) => {
+    setCart(prev => {
+      const updated = prev.filter(item => item.id !== itemId);
+      // Save to localStorage
+      try {
+        localStorage.setItem('mappia_cart', JSON.stringify(updated));
+      } catch (err) {
+        console.error('Error saving cart:', err);
+      }
+      return updated;
+    });
+  };
+
+  const placeOrder = async () => {
+    if (cart.length === 0) return;
+    
+    // Get fresh token from localStorage in case it was updated
+    const token = localStorage.getItem("token") || userToken;
+    
+    if (!token) {
+      alert('Please login to place an order');
+      return;
+    }
+
+    // Build full address string
+    const fullAddress = paymentMethod === 'cash' && checkoutAddress.street 
+      ? `${checkoutAddress.street}, ${checkoutAddress.city}, ${checkoutAddress.state} ${checkoutAddress.zipCode}`.trim()
+      : location.city || 'Address not provided';
+
+    try {
+      const orderData = {
+        items: cart.map(item => ({
+          id: item.id,
+          name: item.name,
+          price: item.price,
+          quantity: item.quantity || 1,
+          image: item.image || '',
+          description: item.description || '',
+          restaurantId: item.restaurantId
+        })),
+        address: fullAddress,
+        notes: `Payment Method: ${paymentMethod === 'online' ? 'Online Payment' : 'Cash on Delivery'}${checkoutAddress.phone ? ` | Phone: ${checkoutAddress.phone}` : ''}${checkoutAddress.deliveryInstructions ? ` | Instructions: ${checkoutAddress.deliveryInstructions}` : ''}`
+      };
+
+      console.log('Placing order:', orderData);
+
+      const res = await axios.post(
+        'http://localhost:5000/api/orders',
+        orderData,
+        { 
+          headers: { Authorization: `Bearer ${token}` },
+          timeout: 10000
+        }
+      );
+
+      console.log('Order placed successfully:', res.data);
+      setOrders(prev => [res.data, ...prev]);
+      setCart([]); // Clear cart and localStorage
+      localStorage.removeItem('mappia_cart');
+      setShowCart(false);
+      setShowCheckoutForm(false);
+      // Reset checkout form
+      setCheckoutAddress({
+        street: '',
+        city: '',
+        state: '',
+        zipCode: '',
+        phone: '',
+        deliveryInstructions: ''
+      });
+      alert(`Order placed successfully! Payment: ${paymentMethod === 'online' ? 'Online Payment' : 'Cash on Delivery'}. You can track it in your orders section.`);
+    } catch (err) {
+      console.error('Place order error:', err);
+      const errorMessage = err.response?.data?.error || err.message || 'Failed to place order';
+      alert(`Failed to place order: ${errorMessage}`);
+    }
+  };
+
+  const handleCheckoutClick = () => {
+    if (paymentMethod === 'cash') {
+      // If cash is selected, open checkout form
+      setShowCheckoutForm(true);
+      setShowCart(false);
+    } else {
+      // For online payment, directly place order
+      placeOrder();
+    }
+  };
+
+  /* ---------------- BOOKING ---------------- */
+
+  const handleBookingSubmit = async (e) => {
+    e.preventDefault();
+    if (!selectedRes) return;
+
+    try {
+      await axios.post(
+        `/api/restaurants/${selectedRes._id}/book`,
+        bookingData,
+        { headers: { Authorization: `Bearer ${userToken}` } }
+      );
+
+      setBookingData({ date: '', time: '', guests: 2, name: '' });
+      alert('Booking successful!');
+    } catch (err) {
+      console.error('Booking error:', err);
+    }
+  };
+
+   /* ---------------- FILTERS ---------------- */
+
+  const getPriceTier = (res) => {
+    if (!res.menu || !res.menu.length) return 'medium';
+    const avg =
+      res.menu.reduce((sum, i) => sum + (i.price || 0), 0) / res.menu.length;
+
+    if (avg < 10) return 'low';
+    if (avg < 20) return 'medium';
+    return 'high';
+  };
+
+  const filteredRestaurants = (restaurants || [])
+    .filter(res => {
+      if (priceFilter === 'all') return true;
+      return getPriceTier(res) === priceFilter;
+    })
+    .filter(res => {
+      if (!searchQuery) return true;
+      return res.name.toLowerCase().includes(searchQuery.toLowerCase());
+    });
+
+    /* ---------------- UI HELPERS ---------------- */
+
+  const toggleOrderDetails = (id) => {
+    setExpandedOrderId(prev => (prev === id ? null : id));
+  };
+
+  //const cartTotal = cart.reduce((sum, i) => sum + (i.price || 0), 0);
+
   useEffect(() => {
     let resizeTimer;
     const handleResize = () => {
       clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => {
-        setWindowWidth(window.innerWidth);
-      }, 150);
+      resizeTimer = setTimeout(() => setWindowWidth(window.innerWidth), 150);
     };
-    
     window.addEventListener('resize', handleResize);
     return () => {
       window.removeEventListener('resize', handleResize);
@@ -46,57 +430,24 @@ export default function CustomerDashboard() {
     };
   }, []);
 
-  // Helper function to determine screen size
   const getScreenSize = useCallback(() => {
-    if (windowWidth < breakpoints.xxs) return 'xxs';
-    if (windowWidth < breakpoints.xs) return 'xs';
-    if (windowWidth < breakpoints.sm) return 'sm';
-    if (windowWidth < breakpoints.md) return 'md';
-    if (windowWidth < breakpoints.lg) return 'lg';
-    if (windowWidth < breakpoints.xl) return 'xl';
+    if (windowWidth < 300) return 'xxs';
+    if (windowWidth < 480) return 'xs';
+    if (windowWidth < 640) return 'sm';
+    if (windowWidth < 768) return 'md';
+    if (windowWidth < 1024) return 'lg';
+    if (windowWidth < 1280) return 'xl';
     return '2xl';
   }, [windowWidth]);
 
   const screenSize = getScreenSize();
-  const isExtraSmall = screenSize === 'xxs';
-  const isMobile = screenSize === 'xs' || screenSize === 'sm' || isExtraSmall;
-  const isTablet = screenSize === 'md';
-  const isDesktop = screenSize === 'lg' || screenSize === 'xl' || screenSize === '2xl';
+  const isMobile = ['xxs', 'xs', 'sm'].includes(screenSize);
 
-  const toggleOrderDetails = (id) => {
-    setExpandedOrderId(expandedOrderId === id ? null : id);
-  };
-
-  // Filter orders
-  const myOrders = orders.filter(o => o.customer === (user?.name || "Demo User"));
+  // Orders for current user
+  const myOrders = orders.filter(o => o.customerId === userToken); // Adjust according to your API
   const activeOrders = myOrders.filter(o => o.status !== 'Delivered');
 
-  // --- HELPER: Determine Price Tier ---
-  const getPriceTier = (res) => {
-    if (!res.menu || res.menu.length === 0) return 'medium';
-    const avgPrice = res.menu.reduce((acc, item) => acc + (item.price || 0), 0) / res.menu.length;
-    if (avgPrice < 10) return 'low';
-    if (avgPrice < 20) return 'medium';
-    return 'high';
-  };
 
-  // --- HELPER: Filter Restaurants ---
-  const filteredRestaurants = restaurants.filter(res => {
-    if (priceFilter === 'all') return true;
-    return getPriceTier(res) === priceFilter;
-  }).filter(res => {
-    const searchLower = searchQuery.toLowerCase();
-    return (res.name?.toLowerCase().includes(searchLower) ||
-           res.cuisine?.toLowerCase().includes(searchLower));
-  });
-
-  // --- HANDLER: Booking Submit ---
-  const handleBookingSubmit = (e) => {
-    e.preventDefault();
-    alert(`Table booked at ${selectedRes?.name || 'Restaurant'} for ${bookingData.date} at ${bookingData.time}!`);
-    setShowBookingModal(false);
-    setBookingData({ date: '', time: '', guests: 2, name: '' });
-  };
 
   // --- HANDLER: Hamburger Menu ---
   const handleHamburgerClick = () => {
@@ -112,14 +463,7 @@ export default function CustomerDashboard() {
     console.log(`${item.name} added to cart`);
   };
 
-  // --- HANDLER: Place Order ---
-  const handlePlaceOrder = () => {
-    if (cart.length === 0) return;
-    placeOrder();
-    setShowCart(false);
-    // Optional: Show order confirmation
-    alert('Order placed successfully!');
-  };
+  // handlePlaceOrder removed - using placeOrder directly now
 
   // Color themes
   const theme = {
@@ -218,8 +562,11 @@ export default function CustomerDashboard() {
   const currentText = responsiveText[screenSize] || responsiveText.lg;
   const currentSpacing = responsiveSpacing[screenSize] || responsiveSpacing.lg;
 
-  // Calculate cart total
-  const cartTotal = cart.reduce((a, b) => a + (b.price || 0), 0);
+  // Calculate cart total (with quantities)
+  const cartTotal = cart.reduce((sum, item) => {
+    const quantity = item.quantity || 1;
+    return sum + (parseFloat(item.price) * quantity);
+  }, 0);
   const deliveryFee = 2.00;
   const serviceFee = 1.50;
   const finalTotal = cartTotal + deliveryFee + serviceFee;
@@ -227,7 +574,7 @@ export default function CustomerDashboard() {
   // --- VIEW 1: RESTAURANT LIST ---
   if (!selectedRes) {
     return (
-      <div className="min-h-screen bg-gray-50">
+      <div className={`min-h-screen bg-gray-50 ${showCart ? 'overflow-hidden' : ''}`}>
         
         {/* Header / Search - RESPONSIVE */}
         <div className="sticky top-0 z-50 backdrop-blur-md border-b border-white/30 shadow-lg"
@@ -246,13 +593,13 @@ export default function CustomerDashboard() {
                       <MapPin size={isExtraSmall ? 14 : isMobile ? 16 : 20} className="fill-white" />
                     </div>
                     <span className={`${isExtraSmall ? 'text-sm' : isMobile ? 'text-base' : 'text-xl'} truncate max-w-[120px] ${isTablet ? 'max-w-[180px]' : ''}`}>
-                      Taguig, Metro Manila
+                      {location.city || "Fetching location..."}
                     </span>
                   </div>
                 </div>
               </div>
               
-              {/* User Profile and Mobile Menu Button - MOVED TO RIGHT */}
+              {/* User Profile, Cart Icon, and Mobile Menu Button - MOVED TO RIGHT */}
               <div className="flex items-center gap-2">
                 {isMobile && (
                   <button 
@@ -264,15 +611,25 @@ export default function CustomerDashboard() {
                   </button>
                 )}
                 
+                {/* Cart Icon - Always visible */}
+                <button
+                  onClick={() => setShowCart(true)}
+                  className="relative p-2 rounded-full text-white hover:bg-white/20 transition"
+                  aria-label="View cart"
+                >
+                  <ShoppingBag size={isExtraSmall ? 18 : isMobile ? 20 : 24} />
+                  {cart.length > 0 && (
+                    <span className="absolute -top-1 -right-1 h-5 w-5 rounded-full bg-red-500 border-2 border-white flex items-center justify-center">
+                      <span className="text-[10px] font-bold text-white">{cart.length}</span>
+                    </span>
+                  )}
+                </button>
+                
+                {/* User Profile */}
                 <div className="relative">
                   <div className={`${isExtraSmall ? 'h-8 w-8' : isMobile ? 'h-10 w-10' : 'h-12 w-12'} rounded-full overflow-hidden border-2 border-white shadow-lg p-0.5 bg-white`}>
                     <img src="https://i.pravatar.cc/150?img=12" alt="User" className="h-full w-full object-cover rounded-full"/>
                   </div>
-                  {!isMobile && (
-                    <div className="absolute -top-1 -right-1 h-4 w-4 rounded-full bg-red-500 border border-white flex items-center justify-center">
-                      <span className="text-[10px] font-bold text-white">3</span>
-                    </div>
-                  )}
                 </div>
               </div>
             </div>
@@ -493,7 +850,9 @@ export default function CustomerDashboard() {
                               <div className="flex flex-col sm:flex-row sm:items-center gap-1 text-xs" style={{ color: theme.lightText }}>
                                 <div className="flex items-center gap-0.5">
                                   <MapPin size={10}/>
-                                  <span className="truncate">{o.address || "Taguig, Metro Manila"}</span>
+                                  <span className="truncate">
+                                    {o.address || location.city || "Fetching location..."}
+                                  </span>
                                 </div>
                                 <span className="hidden sm:inline">•</span>
                                 <div className="flex items-center gap-0.5">
@@ -736,7 +1095,13 @@ export default function CustomerDashboard() {
               </div>
             )}
 
-            {/* Restaurant Grid - RESPONSIVE */}
+            {/* Loading State */}
+            {isLoadingRestaurants ? (
+              <div className={`text-center ${isExtraSmall ? 'py-8' : isMobile ? 'py-12' : 'py-20'}`}>
+                <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-orange-500 mx-auto mb-4"></div>
+                <p className="text-gray-500">Loading restaurants...</p>
+              </div>
+            ) : filteredRestaurants.length > 0 ? (
             <div className={`grid ${isExtraSmall ? 'grid-cols-1 gap-2' : isMobile ? 'grid-cols-1 gap-3' : isTablet ? 'grid-cols-2 gap-3' : 'grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4'} ${isExtraSmall ? 'mb-6' : isMobile ? 'mb-8' : 'mb-12'}`}>
               {filteredRestaurants.map(res => {
                 const tier = getPriceTier(res);
@@ -850,8 +1215,7 @@ export default function CustomerDashboard() {
                 );
               })}
             </div>
-
-            {filteredRestaurants.length === 0 && (
+            ) : (
               <div className={`text-center ${isExtraSmall ? 'py-8' : isMobile ? 'py-12' : 'py-20'}`}>
                 <div className={`${isExtraSmall ? 'h-12 w-12' : isMobile ? 'h-16 w-16' : 'h-24 w-24'} rounded-full flex items-center justify-center mx-auto mb-3`}
                      style={{ background: `${theme.primary}10` }}>
@@ -873,7 +1237,7 @@ export default function CustomerDashboard() {
             )}
           </div>
 
-          {/* Floating Cart Button - RESPONSIVE - Only show when cart has items */}
+          {/* Floating Cart Button - RESPONSIVE - Always show for easy access */}
           {cart.length > 0 && (
             <div className={`fixed ${isExtraSmall ? 'bottom-3 right-3' : isMobile ? 'bottom-4 right-4' : 'bottom-6 right-6'} z-50 transition-all duration-300`}>
               <button 
@@ -906,15 +1270,50 @@ export default function CustomerDashboard() {
           
           {/* Cart Drawer - RESPONSIVE */}
           {showCart && (
-            <div className="fixed inset-0 z-[60] flex justify-end">
-              <div className="absolute inset-0 bg-black/60 backdrop-blur-sm transition-opacity" onClick={() => setShowCart(false)}></div>
-              <div className={`relative bg-white ${isExtraSmall ? 'w-full' : 'max-w-md'} h-full shadow-2xl animate-in slide-in-from-right duration-300 flex flex-col`}>
+            <div 
+              className="fixed inset-0 flex justify-end"
+              style={{
+                position: 'fixed',
+                top: 0,
+                left: 0,
+                right: 0,
+                bottom: 0,
+                zIndex: 9999,
+                pointerEvents: 'auto'
+              }}
+            >
+              <div 
+                className="absolute inset-0 transition-opacity" 
+                onClick={() => setShowCart(false)}
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  zIndex: 1,
+                  backgroundColor: 'rgba(0, 0, 0, 0.85)',
+                  backdropFilter: 'blur(8px)',
+                  WebkitBackdropFilter: 'blur(8px)'
+                }}
+              ></div>
+              <div 
+                className={`relative ${isExtraSmall ? 'w-full' : 'max-w-md'} h-full shadow-2xl animate-in slide-in-from-right duration-300 flex flex-col`}
+                style={{ 
+                  pointerEvents: 'auto',
+                  position: 'relative',
+                  zIndex: 2,
+                  backgroundColor: 'white'
+                }}
+                onClick={(e) => e.stopPropagation()}
+              >
                 
-                <div className="p-4 flex justify-between items-center relative overflow-hidden"
+                <div 
+                  className="p-4 flex justify-between items-center relative overflow-hidden flex-shrink-0"
                      style={{ 
                        background: theme.gradient,
-                       color: 'white'
-                     }}>
+                    color: 'white',
+                    zIndex: 10,
+                    position: 'relative'
+                  }}
+                >
                   <div className="relative z-10">
                     <h2 className={`${isExtraSmall ? 'text-lg' : 'text-xl'} font-bold flex items-center gap-2`}>
                       <ShoppingBag size={isExtraSmall ? 16 : 20} className="fill-white/20"/> Your Cart
@@ -926,7 +1325,7 @@ export default function CustomerDashboard() {
                   </button>
                 </div>
                 
-                <div className="flex-1 overflow-y-auto p-3 space-y-2">
+                <div className="flex-1 overflow-y-auto p-3 space-y-2" style={{ backgroundColor: 'white' }}>
                   {cart.length === 0 ? (
                     <div className="h-full flex flex-col items-center justify-center space-y-2">
                       <div className="p-3 rounded-full"
@@ -937,40 +1336,73 @@ export default function CustomerDashboard() {
                       <p className={`${isExtraSmall ? 'text-xs' : 'text-sm'}`} style={{ color: theme.lightText }}>Add delicious items from restaurants</p>
                     </div>
                   ) : (
-                    cart.map((item, idx) => (
-                      <div key={idx} className="bg-white p-2 rounded-xl shadow-sm border border-gray-100 hover:border-orange-200 transition-all">
+                    cart.map((item, idx) => {
+                      const quantity = item.quantity || 1;
+                      const itemTotal = parseFloat(item.price) * quantity;
+                      
+                      return (
+                        <div key={`${item.id}-${idx}`} className="bg-white p-2 rounded-xl shadow-sm border border-gray-100 hover:border-orange-200 transition-all">
                         <div className="flex items-center gap-2">
-                          <div className={`${isExtraSmall ? 'h-10 w-10' : 'h-12 w-12'} rounded-lg flex items-center justify-center text-xl border shadow-sm bg-orange-50 border-orange-100`}>
-                            {item.image}
+                            <div className={`${isExtraSmall ? 'h-10 w-10' : 'h-12 w-12'} rounded-lg flex items-center justify-center text-xl border shadow-sm bg-orange-50 border-orange-100 overflow-hidden`}>
+                              {item.image?.startsWith('http') ? (
+                                <img src={item.image} alt={item.name} className="w-full h-full object-cover" />
+                              ) : (
+                                <span>{item.image || '🍽️'}</span>
+                              )}
                           </div>
                           <div className="flex-1 min-w-0">
                             <p className={`${isExtraSmall ? 'text-xs' : 'text-sm'} font-bold text-gray-800 truncate`}>{item.name}</p>
                             <p className={`${isExtraSmall ? 'text-[10px]' : 'text-xs'} mt-0.5`} style={{ color: theme.primary, fontWeight: 'bold' }}>
-                              ${item.price}
+                                ${parseFloat(item.price).toFixed(2)} each
+                              </p>
+                              <p className={`${isExtraSmall ? 'text-[10px]' : 'text-xs'} text-gray-500`}>
+                                Total: ${itemTotal.toFixed(2)}
                             </p>
                           </div>
-                          <div className="flex items-center gap-0.5">
-                            <button className="p-0.5 rounded-full hover:bg-red-50 transition text-gray-500"
-                                    onClick={() => console.log('Decrease quantity')}
-                                    aria-label="Decrease quantity">
+                            <div className="flex flex-col items-end gap-1">
+                              <div className="flex items-center gap-1">
+                                <button 
+                                  className="p-1 rounded-full hover:bg-red-50 transition text-gray-500"
+                                  onClick={() => updateCartItemQuantity(item.id, -1)}
+                                  aria-label="Decrease quantity"
+                                >
                               <Minus size={isExtraSmall ? 12 : 14} />
                             </button>
-                            <span className={`${isExtraSmall ? 'text-xs' : 'text-sm'} font-bold px-1.5 py-0.5 rounded-lg bg-orange-50 text-orange-600`}>
-                              1
+                                <span className={`${isExtraSmall ? 'text-xs' : 'text-sm'} font-bold px-2 py-0.5 rounded-lg bg-orange-50 text-orange-600 min-w-[24px] text-center`}>
+                                  {quantity}
                             </span>
-                            <button className="p-0.5 rounded-full hover:bg-green-50 transition text-gray-500"
-                                    onClick={() => console.log('Increase quantity')}
-                                    aria-label="Increase quantity">
+                                <button 
+                                  className="p-1 rounded-full hover:bg-green-50 transition text-gray-500"
+                                  onClick={() => updateCartItemQuantity(item.id, 1)}
+                                  aria-label="Increase quantity"
+                                >
                               <Plus size={isExtraSmall ? 12 : 14} />
                             </button>
                           </div>
+                              <button
+                                className="text-xs text-red-500 hover:text-red-700 font-medium"
+                                onClick={() => removeFromCart(item.id)}
+                                aria-label="Remove item"
+                              >
+                                Remove
+                              </button>
                         </div>
                       </div>
-                    ))
+                        </div>
+                      );
+                    })
                   )}
                 </div>
 
-                <div className="p-3 bg-white border-t border-gray-100">
+                <div 
+                  className="p-3 border-t border-gray-100 flex-shrink-0" 
+                  style={{ 
+                    pointerEvents: 'auto', 
+                    position: 'relative', 
+                    zIndex: 100,
+                    backgroundColor: 'white'
+                  }}
+                >
                   <div className="space-y-1.5 mb-3">
                     <div className="flex justify-between">
                       <span className={`${isExtraSmall ? 'text-xs' : 'text-sm'} text-gray-500`}>Subtotal</span>
@@ -994,39 +1426,357 @@ export default function CustomerDashboard() {
                     </div>
                   </div>
                   
+                  {/* Payment Method Selection */}
+                  <div className="mb-3" style={{ pointerEvents: 'auto', position: 'relative', zIndex: 101 }}>
+                    <label className={`${isExtraSmall ? 'text-xs' : 'text-sm'} font-bold text-gray-700 mb-2 block`}>
+                      Payment Method
+                    </label>
+                    <div className="grid grid-cols-2 gap-2">
                   <button 
-                    onClick={handlePlaceOrder}
-                    className={`w-full ${isExtraSmall ? 'py-2.5' : 'py-3'} rounded-xl font-bold shadow-lg active:scale-[0.98] transition-all flex justify-between items-center ${isExtraSmall ? 'px-3 text-sm' : 'px-4 text-base'} disabled:opacity-50 disabled:cursor-not-allowed`}
-                    disabled={cart.length === 0}
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          console.log('Online payment clicked (VIEW 1), current paymentMethod:', paymentMethod);
+                          setPaymentMethod(prev => {
+                            console.log('Updating paymentMethod from', prev, 'to online');
+                            return 'online';
+                          });
+                        }}
+                        style={{ 
+                          pointerEvents: 'auto',
+                          position: 'relative',
+                          zIndex: 102,
+                          padding: '12px',
+                          borderRadius: '8px',
+                          borderWidth: '2px',
+                          borderStyle: 'solid',
+                          borderColor: paymentMethod === 'online' ? '#f97316' : '#e5e7eb',
+                          backgroundColor: paymentMethod === 'online' ? '#fff7ed' : '#ffffff',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          alignItems: 'center',
+                          gap: '4px',
+                          cursor: 'pointer',
+                          transition: 'all 0.2s'
+                        }}
+                      >
+                        <span style={{ fontSize: '24px', pointerEvents: 'none' }}>💳</span>
+                        <span style={{ fontSize: isExtraSmall ? '12px' : '14px', fontWeight: 'bold', pointerEvents: 'none' }}>Online</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          console.log('Cash on delivery clicked (VIEW 1), current paymentMethod:', paymentMethod);
+                          setPaymentMethod('cash');
+                          // Open checkout form immediately - it will overlay the cart
+                          console.log('Opening checkout form from VIEW 1');
+                          setShowCheckoutForm(true);
+                          // Close cart after form opens to avoid conflicts
+                          setTimeout(() => {
+                            setShowCart(false);
+                          }, 100);
+                        }}
+                        style={{ 
+                          pointerEvents: 'auto',
+                          position: 'relative',
+                          zIndex: 102,
+                          padding: '12px',
+                          borderRadius: '8px',
+                          borderWidth: '2px',
+                          borderStyle: 'solid',
+                          borderColor: paymentMethod === 'cash' ? '#f97316' : '#e5e7eb',
+                          backgroundColor: paymentMethod === 'cash' ? '#fff7ed' : '#ffffff',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          alignItems: 'center',
+                          gap: '4px',
+                          cursor: 'pointer',
+                          transition: 'all 0.2s'
+                        }}
+                      >
+                        <span style={{ fontSize: '24px', pointerEvents: 'none' }}>💰</span>
+                        <span style={{ fontSize: isExtraSmall ? '12px' : '14px', fontWeight: 'bold', pointerEvents: 'none' }}>Cash on Delivery</span>
+                      </button>
+                    </div>
+                  </div>
+                  
+                  <button 
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleCheckoutClick();
+                    }}
+                    className={`w-full ${isExtraSmall ? 'py-2.5' : 'py-3'} rounded-xl font-bold shadow-lg active:scale-[0.98] transition-all flex justify-between items-center ${isExtraSmall ? 'px-3 text-sm' : 'px-4 text-base'} disabled:opacity-50 disabled:cursor-not-allowed pointer-events-auto cursor-pointer`}
+                    disabled={cart.length === 0 || !getToken()}
                     style={{ 
                       background: theme.gradient,
-                      color: 'white'
+                      color: 'white',
+                      pointerEvents: 'auto',
+                      opacity: (cart.length === 0 || !getToken()) ? 0.5 : 1,
+                      boxShadow: paymentMethod === 'cash' ? '0 4px 14px 0 rgba(255, 140, 0, 0.4)' : '0 2px 8px rgba(0,0,0,0.1)',
+                      transform: paymentMethod === 'cash' ? 'scale(1.02)' : 'scale(1)'
                     }}
                   >
-                    <span>Checkout Now</span>
+                    <span>{getToken() ? (paymentMethod === 'cash' ? 'Proceed to Checkout' : 'Checkout Now') : 'Login to Checkout'}</span>
                     <ArrowRight size={isExtraSmall ? 14 : 16} />
                   </button>
-                  
-                  {/* Payment Methods */}
-                  <div className="flex gap-1.5 mt-2 justify-center">
-                    {['💳', '📱', '💰'].map((method, idx) => (
-                      <div key={idx} className="p-1.5 rounded-lg border border-gray-200 bg-white text-xs">
-                        {method}
-                      </div>
-                    ))}
-                  </div>
                 </div>
               </div>
             </div>
           )}
         </div>
+
+      {/* CHECKOUT FORM MODAL - RESPONSIVE (VIEW 1) */}
+      {showCheckoutForm && (
+        <div 
+          className="fixed inset-0 flex items-center justify-center p-4"
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            zIndex: 99999,
+            pointerEvents: 'auto'
+          }}
+        >
+          <div 
+            className="absolute inset-0 bg-black/70 backdrop-blur-sm" 
+            onClick={() => setShowCheckoutForm(false)}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              zIndex: 1
+            }}
+          ></div>
+          <div 
+            className={`bg-white ${isMobile ? 'rounded-2xl' : 'rounded-3xl'} w-full ${isMobile ? 'max-w-md' : 'max-w-lg'} relative overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200 border-2 border-white/50 flex flex-col`}
+            style={{
+              position: 'relative',
+              zIndex: 2,
+              backgroundColor: 'white',
+              maxHeight: '90vh',
+              height: '90vh'
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            
+            {/* Fixed Header */}
+            <div className="relative overflow-hidden flex-shrink-0"
+                 style={{ 
+                   background: theme.gradient,
+                   color: 'white'
+                 }}>
+              <div className={`${isMobile ? 'p-4' : 'p-6'} text-center relative z-10`}>
+                <button 
+                  onClick={() => setShowCheckoutForm(false)}
+                  className={`absolute ${isMobile ? 'right-2 top-2' : 'right-4 top-4'} text-white/70 hover:text-white bg-white/10 rounded-full p-1 transition`}
+                  aria-label="Close checkout form"
+                >
+                  <X size={isMobile ? 16 : 20} />
+                </button>
+                <h2 className={`${isMobile ? 'text-lg' : 'text-2xl'} font-bold mb-1`}>Checkout Details</h2>
+                <p className={`${currentText.body} opacity-90`}>Complete your order</p>
+                      </div>
+                  </div>
+
+            {/* Scrollable Form Content */}
+            <div className="flex-1 overflow-y-auto">
+              <form onSubmit={(e) => {
+                e.preventDefault();
+                placeOrder();
+              }} className={`${isMobile ? 'p-4' : 'p-6'} space-y-4`}>
+              
+              {/* Order Summary */}
+              <div className="bg-gray-50 rounded-xl p-4 border border-gray-200">
+                <h3 className={`${currentText.body} font-bold mb-3`} style={{ color: theme.text }}>Order Summary</h3>
+                <div className="space-y-2">
+                  {cart.map((item, idx) => {
+                    const quantity = item.quantity || 1;
+                    const itemTotal = parseFloat(item.price) * quantity;
+                    return (
+                      <div key={idx} className="flex justify-between items-center text-sm">
+                        <span className="text-gray-700">
+                          {item.name} x{quantity}
+                        </span>
+                        <span className="font-bold" style={{ color: theme.primary }}>
+                          ${itemTotal.toFixed(2)}
+                        </span>
+                </div>
+                    );
+                  })}
+                  <div className="border-t border-gray-300 pt-2 mt-2">
+                    <div className="flex justify-between text-sm mb-1">
+                      <span className="text-gray-600">Subtotal</span>
+                      <span className="font-bold text-gray-800">${cartTotal.toFixed(2)}</span>
+              </div>
+                    <div className="flex justify-between text-sm mb-1">
+                      <span className="text-gray-600">Delivery Fee</span>
+                      <span className="text-green-600">${deliveryFee.toFixed(2)}</span>
+            </div>
+                    <div className="flex justify-between text-sm mb-1">
+                      <span className="text-gray-600">Service Fee</span>
+                      <span className="text-gray-600">${serviceFee.toFixed(2)}</span>
+        </div>
+                    <div className="flex justify-between font-bold pt-2 border-t border-gray-300 text-lg">
+                      <span style={{ color: theme.text }}>Total</span>
+                      <span style={{ color: theme.primary }}>${finalTotal.toFixed(2)}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Payment Method Display */}
+              <div className="bg-orange-50 rounded-xl p-3 border border-orange-200">
+                <div className="flex items-center justify-center gap-2">
+                  <span className="text-2xl">💰</span>
+                  <span className={`${currentText.body} font-bold`} style={{ color: theme.primary }}>
+                    Cash on Delivery
+                  </span>
+                </div>
+              </div>
+
+              {/* Address Form */}
+              <div className="space-y-3">
+                <h3 className={`${currentText.body} font-bold`} style={{ color: theme.text }}>Delivery Address</h3>
+                
+                <div className="space-y-1">
+                  <label className={`${currentText.subheading} font-bold uppercase flex items-center gap-1`}
+                         style={{ color: theme.lightText }}>
+                    <MapPin size={12} /> Street Address *
+                  </label>
+                  <input 
+                    type="text" 
+                    required
+                    value={checkoutAddress.street}
+                    onChange={(e) => setCheckoutAddress({...checkoutAddress, street: e.target.value})}
+                    className="w-full bg-gray-50 border border-gray-200 rounded-lg py-2 px-3 text-gray-700 focus:outline-none focus:border-orange-400 focus:ring-1 focus:ring-orange-100 transition-all text-sm"
+                    placeholder="123 Main Street"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className={`${currentText.subheading} font-bold uppercase flex items-center gap-1`}
+                           style={{ color: theme.lightText }}>
+                      City *
+                    </label>
+                    <input 
+                      type="text" 
+                      required
+                      value={checkoutAddress.city}
+                      onChange={(e) => setCheckoutAddress({...checkoutAddress, city: e.target.value})}
+                      className="w-full bg-gray-50 border border-gray-200 rounded-lg py-2 px-3 text-gray-700 focus:outline-none focus:border-orange-400 focus:ring-1 focus:ring-orange-100 transition-all text-sm"
+                      placeholder="City"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className={`${currentText.subheading} font-bold uppercase flex items-center gap-1`}
+                           style={{ color: theme.lightText }}>
+                      State *
+                    </label>
+                    <input 
+                      type="text" 
+                      required
+                      value={checkoutAddress.state}
+                      onChange={(e) => setCheckoutAddress({...checkoutAddress, state: e.target.value})}
+                      className="w-full bg-gray-50 border border-gray-200 rounded-lg py-2 px-3 text-gray-700 focus:outline-none focus:border-orange-400 focus:ring-1 focus:ring-orange-100 transition-all text-sm"
+                      placeholder="State"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className={`${currentText.subheading} font-bold uppercase flex items-center gap-1`}
+                         style={{ color: theme.lightText }}>
+                    Zip Code *
+                  </label>
+                  <input 
+                    type="text" 
+                    required
+                    value={checkoutAddress.zipCode}
+                    onChange={(e) => setCheckoutAddress({...checkoutAddress, zipCode: e.target.value})}
+                    className="w-full bg-gray-50 border border-gray-200 rounded-lg py-2 px-3 text-gray-700 focus:outline-none focus:border-orange-400 focus:ring-1 focus:ring-orange-100 transition-all text-sm"
+                    placeholder="12345"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className={`${currentText.subheading} font-bold uppercase flex items-center gap-1`}
+                         style={{ color: theme.lightText }}>
+                    Phone Number *
+                  </label>
+                  <input 
+                    type="tel" 
+                    required
+                    value={checkoutAddress.phone}
+                    onChange={(e) => setCheckoutAddress({...checkoutAddress, phone: e.target.value})}
+                    className="w-full bg-gray-50 border border-gray-200 rounded-lg py-2 px-3 text-gray-700 focus:outline-none focus:border-orange-400 focus:ring-1 focus:ring-orange-100 transition-all text-sm"
+                    placeholder="(555) 123-4567"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className={`${currentText.subheading} font-bold uppercase flex items-center gap-1`}
+                         style={{ color: theme.lightText }}>
+                    Delivery Instructions (Optional)
+                  </label>
+                  <textarea 
+                    value={checkoutAddress.deliveryInstructions}
+                    onChange={(e) => setCheckoutAddress({...checkoutAddress, deliveryInstructions: e.target.value})}
+                    className="w-full bg-gray-50 border border-gray-200 rounded-lg py-2 px-3 text-gray-700 focus:outline-none focus:border-orange-400 focus:ring-1 focus:ring-orange-100 transition-all text-sm resize-none"
+                    placeholder="Special instructions for delivery..."
+                    rows="3"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-3 space-y-2">
+                <button 
+                  type="submit"
+                  className={`w-full ${isMobile ? 'py-2.5' : 'py-3'} rounded-lg font-bold shadow-lg transition-all hover:scale-[1.02] active:scale-[0.98]`}
+                  style={{ 
+                    background: theme.gradient,
+                    color: 'white'
+                  }}
+                >
+                  Place Order
+                </button>
+                <button 
+                  type="button"
+                  onClick={() => setShowCheckoutForm(false)}
+                  className={`w-full ${isMobile ? 'py-2' : 'py-2.5'} rounded-lg font-medium border-2 transition-all`}
+                  style={{ 
+                    borderColor: theme.primary,
+                    color: theme.primary,
+                    background: 'white'
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
       </div>
     );
   }
 
   // --- VIEW 2: MENU PAGE & BOOKING ---
   return (
-    <div className="min-h-screen" style={{ background: theme.background }}>
+    <div 
+      className={`min-h-screen ${showCart ? 'overflow-hidden' : ''}`} 
+      style={{ 
+        background: theme.background
+      }}
+    >
       
       {/* Sticky Nav - RESPONSIVE */}
       <div className="sticky top-0 z-30 backdrop-blur-md border-b border-white/30 flex items-center justify-between shadow-lg"
@@ -1184,7 +1934,8 @@ export default function CustomerDashboard() {
 
         {/* Menu Items - RESPONSIVE */}
         <div className={`space-y-3 ${isMobile ? 'pb-20' : 'pb-24'}`}>
-          {selectedRes.menu?.map(item => (
+          {selectedRes.menu && selectedRes.menu.length > 0 ? (
+            selectedRes.menu.map(item => (
             <div key={item.id} className="bg-gradient-to-r from-white to-gray-50 p-3 rounded-xl shadow-sm border border-gray-100 hover:border-orange-200 transition-all group hover:shadow">
               <div className={`flex ${isMobile ? 'flex-col' : 'justify-between items-center'} ${isMobile ? 'gap-2' : ''}`}>
                 <div className={`flex ${isMobile ? 'gap-3' : 'gap-4'} items-center`}>
@@ -1231,32 +1982,297 @@ export default function CustomerDashboard() {
                 </button>
               </div>
             </div>
-          ))}
+          )))
+          : (
+            <div className="text-center py-12">
+              <p className="text-gray-500">No menu items available yet.</p>
+            </div>
+          )}
         </div>
       </div>
       
       {/* Mini Cart Preview / View Order Bar - RESPONSIVE */}
       {cart.length > 0 && (
-        <div className="fixed bottom-0 left-0 right-0 p-3 bg-white border-t border-gray-200 z-50 shadow-lg">
-           <div className="max-w-3xl mx-auto">
+        <div 
+          className="fixed bottom-0 left-0 right-0 p-3 bg-white border-t border-gray-200 z-[100] shadow-lg pointer-events-auto"
+          style={{ pointerEvents: 'auto' }}
+        >
+           <div className="max-w-3xl mx-auto pointer-events-auto">
              <button 
-                onClick={() => setShowCart(true)} 
-                className={`w-full ${isMobile ? 'py-2.5' : 'py-3'} rounded-lg font-bold flex justify-between items-center ${isMobile ? 'px-4' : 'px-6'} shadow transition-all hover:scale-[1.02]`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setShowCart(true);
+                }} 
+                className={`w-full ${isMobile ? 'py-2.5' : 'py-3'} rounded-lg font-bold flex justify-between items-center ${isMobile ? 'px-4' : 'px-6'} shadow transition-all hover:scale-[1.02] active:scale-[0.98] cursor-pointer pointer-events-auto`}
                 style={{ 
                   background: theme.gradient,
-                  color: 'white'
+                  color: 'white',
+                  pointerEvents: 'auto',
+                  position: 'relative',
+                  zIndex: 101
                 }}
                 aria-label="View cart and checkout"
+                type="button"
              >
-               <div className="flex items-center gap-2">
+               <div className="flex items-center gap-2 pointer-events-none">
                  <div className="bg-white/20 px-2 py-0.5 rounded-full text-xs font-bold border border-white/30">{cart.length} items</div>
                  <span className={isMobile ? 'text-sm' : 'text-base'}>View Cart & Checkout</span>
                </div>
-               <div className="flex items-center gap-1">
+               <div className="flex items-center gap-1 pointer-events-none">
                  <span className={isMobile ? 'text-sm' : 'text-base'}>${cartTotal.toFixed(2)}</span>
                  <ArrowRight size={isMobile ? 16 : 20} />
                </div>
              </button>
+           </div>
+        </div>
+      )}
+
+      {/* Cart Drawer - RESPONSIVE */}
+      {showCart && (
+        <div 
+          className="fixed inset-0 z-[9999] flex justify-end"
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            zIndex: 9999,
+            pointerEvents: 'auto'
+          }}
+        >
+          <div 
+            className="absolute inset-0 bg-black/80 backdrop-blur-md transition-opacity" 
+            onClick={() => setShowCart(false)}
+            style={{ 
+              position: 'absolute',
+              inset: 0,
+              zIndex: 1
+            }}
+          ></div>
+          <div 
+            className={`relative bg-white ${isExtraSmall ? 'w-full' : 'max-w-md'} h-full shadow-2xl animate-in slide-in-from-right duration-300 flex flex-col overflow-hidden`}
+            style={{ 
+              zIndex: 2,
+              position: 'relative',
+              backgroundColor: 'white',
+              pointerEvents: 'auto'
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            
+            <div className="p-4 flex justify-between items-center relative overflow-hidden"
+                 style={{ 
+                   background: theme.gradient,
+                   color: 'white',
+                   position: 'relative',
+                   zIndex: 10
+                 }}>
+              <div className="relative z-10">
+                <h2 className={`${isExtraSmall ? 'text-lg' : 'text-xl'} font-bold flex items-center gap-2`}>
+                  <ShoppingBag size={isExtraSmall ? 16 : 20} className="fill-white/20"/> Your Cart
+                </h2>
+                <p className={`${isExtraSmall ? 'text-xs' : 'text-sm'} opacity-90 mt-0.5`}>{cart.length} items added</p>
+              </div>
+              <button onClick={() => setShowCart(false)} className="p-1 hover:bg-white/20 rounded-full transition relative z-10" aria-label="Close cart">
+                <X size={isExtraSmall ? 16 : 20} />
+              </button>
+            </div>
+            
+            <div className="flex-1 overflow-y-auto p-3 space-y-2">
+              {cart.length === 0 ? (
+                <div className="h-full flex flex-col items-center justify-center space-y-2">
+                  <div className="p-3 rounded-full"
+                       style={{ background: `${theme.primary}10` }}>
+                      <ShoppingBag size={isExtraSmall ? 24 : 32} style={{ color: theme.primary }} strokeWidth={1.5} />
+                  </div>
+                  <p className={`${isExtraSmall ? 'text-base' : 'text-lg'} font-medium`} style={{ color: theme.text }}>Your cart is empty</p>
+                  <p className={`${isExtraSmall ? 'text-xs' : 'text-sm'}`} style={{ color: theme.lightText }}>Add delicious items from restaurants</p>
+                </div>
+              ) : (
+                cart.map((item, idx) => {
+                  const quantity = item.quantity || 1;
+                  const itemTotal = parseFloat(item.price) * quantity;
+                  
+                  return (
+                    <div key={`${item.id}-${idx}`} className="bg-white p-2 rounded-xl shadow-sm border border-gray-100 hover:border-orange-200 transition-all">
+                      <div className="flex items-center gap-2">
+                        <div className={`${isExtraSmall ? 'h-10 w-10' : 'h-12 w-12'} rounded-lg flex items-center justify-center text-xl border shadow-sm bg-orange-50 border-orange-100 overflow-hidden`}>
+                          {item.image?.startsWith('http') ? (
+                            <img src={item.image} alt={item.name} className="w-full h-full object-cover" />
+                          ) : (
+                            <span>{item.image || '🍽️'}</span>
+                          )}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <p className={`${isExtraSmall ? 'text-xs' : 'text-sm'} font-bold text-gray-800 truncate`}>{item.name}</p>
+                          <p className={`${isExtraSmall ? 'text-[10px]' : 'text-xs'} mt-0.5`} style={{ color: theme.primary, fontWeight: 'bold' }}>
+                            ${parseFloat(item.price).toFixed(2)} each
+                          </p>
+                          <p className={`${isExtraSmall ? 'text-[10px]' : 'text-xs'} text-gray-500`}>
+                            Total: ${itemTotal.toFixed(2)}
+                          </p>
+                        </div>
+                        <div className="flex flex-col items-end gap-1">
+                          <div className="flex items-center gap-1">
+                            <button 
+                              className="p-1 rounded-full hover:bg-red-50 transition text-gray-500"
+                              onClick={() => updateCartItemQuantity(item.id, -1)}
+                              aria-label="Decrease quantity"
+                            >
+                              <Minus size={isExtraSmall ? 12 : 14} />
+                            </button>
+                            <span className={`${isExtraSmall ? 'text-xs' : 'text-sm'} font-bold px-2 py-0.5 rounded-lg bg-orange-50 text-orange-600 min-w-[24px] text-center`}>
+                              {quantity}
+                            </span>
+                            <button 
+                              className="p-1 rounded-full hover:bg-green-50 transition text-gray-500"
+                              onClick={() => updateCartItemQuantity(item.id, 1)}
+                              aria-label="Increase quantity"
+                            >
+                              <Plus size={isExtraSmall ? 12 : 14} />
+                            </button>
+                          </div>
+                          <button
+                            className="text-xs text-red-500 hover:text-red-700 font-medium"
+                            onClick={() => removeFromCart(item.id)}
+                            aria-label="Remove item"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="p-3 bg-white border-t border-gray-100" style={{ pointerEvents: 'auto', position: 'relative', zIndex: 100 }}>
+              <div className="space-y-1.5 mb-3">
+                <div className="flex justify-between">
+                  <span className={`${isExtraSmall ? 'text-xs' : 'text-sm'} text-gray-500`}>Subtotal</span>
+                  <span className={`${isExtraSmall ? 'text-xs' : 'text-sm'} font-bold text-gray-800`}>
+                    ${cartTotal.toFixed(2)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className={`${isExtraSmall ? 'text-xs' : 'text-sm'} text-gray-500`}>Delivery Fee</span>
+                  <span className={`${isExtraSmall ? 'text-xs' : 'text-sm'} text-green-600`}>${deliveryFee.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className={`${isExtraSmall ? 'text-xs' : 'text-sm'} text-gray-500`}>Service Fee</span>
+                  <span className={`${isExtraSmall ? 'text-xs' : 'text-sm'} text-gray-500`}>${serviceFee.toFixed(2)}</span>
+                </div>
+                <div className="flex justify-between font-bold pt-2 border-t border-dashed border-gray-200 text-gray-800">
+                  <span className={isExtraSmall ? 'text-base' : 'text-lg'}>Total</span>
+                  <span className={`${isExtraSmall ? 'text-base' : 'text-lg'} text-orange-600`}>
+                    ${finalTotal.toFixed(2)}
+                  </span>
+                </div>
+              </div>
+              
+              {/* Payment Method Selection */}
+              <div className="mb-3" style={{ pointerEvents: 'auto', position: 'relative', zIndex: 101 }}>
+                <label className={`${isExtraSmall ? 'text-xs' : 'text-sm'} font-bold text-gray-700 mb-2 block`}>
+                  Payment Method
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      console.log('Online payment clicked, current paymentMethod:', paymentMethod);
+                      setPaymentMethod(prev => {
+                        console.log('Updating paymentMethod from', prev, 'to online');
+                        return 'online';
+                      });
+                    }}
+                    style={{ 
+                      pointerEvents: 'auto',
+                      position: 'relative',
+                      zIndex: 102,
+                      padding: '12px',
+                      borderRadius: '8px',
+                      borderWidth: '2px',
+                      borderStyle: 'solid',
+                      borderColor: paymentMethod === 'online' ? '#f97316' : '#e5e7eb',
+                      backgroundColor: paymentMethod === 'online' ? '#fff7ed' : '#ffffff',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      gap: '4px',
+                      cursor: 'pointer',
+                      transition: 'all 0.2s'
+                    }}
+                  >
+                    <span style={{ fontSize: '24px', pointerEvents: 'none' }}>💳</span>
+                    <span style={{ fontSize: isExtraSmall ? '12px' : '14px', fontWeight: 'bold', pointerEvents: 'none' }}>Online</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      console.log('Cash on delivery clicked, current paymentMethod:', paymentMethod);
+                      // First set payment method
+                      setPaymentMethod('cash');
+                      // Then open checkout form and close cart
+                      console.log('Opening checkout form');
+                      setShowCheckoutForm(true);
+                      // Close cart after a brief delay to allow checkout form to render
+                      setTimeout(() => {
+                        setShowCart(false);
+                      }, 200);
+                    }}
+                    style={{ 
+                      pointerEvents: 'auto',
+                      position: 'relative',
+                      zIndex: 102,
+                      padding: '12px',
+                      borderRadius: '8px',
+                      borderWidth: '2px',
+                      borderStyle: 'solid',
+                      borderColor: paymentMethod === 'cash' ? '#f97316' : '#e5e7eb',
+                      backgroundColor: paymentMethod === 'cash' ? '#fff7ed' : '#ffffff',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      gap: '4px',
+                      cursor: 'pointer',
+                      transition: 'all 0.2s'
+                    }}
+                  >
+                    <span style={{ fontSize: '24px', pointerEvents: 'none' }}>💰</span>
+                    <span style={{ fontSize: isExtraSmall ? '12px' : '14px', fontWeight: 'bold', pointerEvents: 'none' }}>Cash on Delivery</span>
+                  </button>
+                </div>
+              </div>
+              
+              <button 
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  handleCheckoutClick();
+                }}
+                className={`w-full ${isExtraSmall ? 'py-2.5' : 'py-3'} rounded-xl font-bold shadow-lg active:scale-[0.98] transition-all flex justify-between items-center ${isExtraSmall ? 'px-3 text-sm' : 'px-4 text-base'} disabled:opacity-50 disabled:cursor-not-allowed pointer-events-auto cursor-pointer`}
+                disabled={cart.length === 0 || !userToken}
+                style={{ 
+                  background: theme.gradient,
+                  color: 'white',
+                  pointerEvents: 'auto',
+                  opacity: (cart.length === 0 || !getToken()) ? 0.5 : 1,
+                  boxShadow: paymentMethod === 'cash' ? '0 4px 14px 0 rgba(255, 140, 0, 0.4)' : '0 2px 8px rgba(0,0,0,0.1)',
+                  transform: paymentMethod === 'cash' ? 'scale(1.02)' : 'scale(1)'
+                }}
+              >
+                <span>{getToken() ? (paymentMethod === 'cash' ? 'Proceed to Checkout' : 'Checkout Now') : 'Login to Checkout'}</span>
+                <ArrowRight size={isExtraSmall ? 14 : 16} />
+              </button>
+            </div>
            </div>
         </div>
       )}
@@ -1348,6 +2364,243 @@ export default function CustomerDashboard() {
           </div>
         </div>
       )}
+
+      {/* CHECKOUT FORM MODAL - RESPONSIVE */}
+      {showCheckoutForm && (
+        <div 
+          className="fixed inset-0 flex items-center justify-center p-4"
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            zIndex: 99999,
+            pointerEvents: 'auto'
+          }}
+        >
+          <div 
+            className="absolute inset-0 bg-black/70 backdrop-blur-sm" 
+            onClick={() => setShowCheckoutForm(false)}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              zIndex: 1
+            }}
+          ></div>
+          <div 
+            className={`bg-white ${isMobile ? 'rounded-2xl' : 'rounded-3xl'} w-full ${isMobile ? 'max-w-md' : 'max-w-lg'} relative overflow-hidden shadow-2xl animate-in zoom-in-95 duration-200 border-2 border-white/50 flex flex-col`}
+            style={{
+              position: 'relative',
+              zIndex: 2,
+              backgroundColor: 'white',
+              maxHeight: '90vh',
+              height: '90vh'
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            
+            {/* Fixed Header */}
+            <div className="relative overflow-hidden flex-shrink-0"
+                 style={{ 
+                   background: theme.gradient,
+                   color: 'white'
+                 }}>
+              <div className={`${isMobile ? 'p-4' : 'p-6'} text-center relative z-10`}>
+                <button 
+                  onClick={() => setShowCheckoutForm(false)}
+                  className={`absolute ${isMobile ? 'right-2 top-2' : 'right-4 top-4'} text-white/70 hover:text-white bg-white/10 rounded-full p-1 transition`}
+                  aria-label="Close checkout form"
+                >
+                  <X size={isMobile ? 16 : 20} />
+                </button>
+                <h2 className={`${isMobile ? 'text-lg' : 'text-2xl'} font-bold mb-1`}>Checkout Details</h2>
+                <p className={`${currentText.body} opacity-90`}>Complete your order</p>
+              </div>
+            </div>
+
+            {/* Scrollable Form Content */}
+            <div className="flex-1 overflow-y-auto">
+              <form onSubmit={(e) => {
+                e.preventDefault();
+                placeOrder();
+              }} className={`${isMobile ? 'p-4' : 'p-6'} space-y-4`}>
+              
+              {/* Order Summary */}
+              <div className="bg-gray-50 rounded-xl p-4 border border-gray-200">
+                <h3 className={`${currentText.body} font-bold mb-3`} style={{ color: theme.text }}>Order Summary</h3>
+                <div className="space-y-2">
+                  {cart.map((item, idx) => {
+                    const quantity = item.quantity || 1;
+                    const itemTotal = parseFloat(item.price) * quantity;
+                    return (
+                      <div key={idx} className="flex justify-between items-center text-sm">
+                        <span className="text-gray-700">
+                          {item.name} x{quantity}
+                        </span>
+                        <span className="font-bold" style={{ color: theme.primary }}>
+                          ${itemTotal.toFixed(2)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                  <div className="border-t border-gray-300 pt-2 mt-2">
+                    <div className="flex justify-between text-sm mb-1">
+                      <span className="text-gray-600">Subtotal</span>
+                      <span className="font-bold text-gray-800">${cartTotal.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between text-sm mb-1">
+                      <span className="text-gray-600">Delivery Fee</span>
+                      <span className="text-green-600">${deliveryFee.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between text-sm mb-1">
+                      <span className="text-gray-600">Service Fee</span>
+                      <span className="text-gray-600">${serviceFee.toFixed(2)}</span>
+                    </div>
+                    <div className="flex justify-between font-bold pt-2 border-t border-gray-300 text-lg">
+                      <span style={{ color: theme.text }}>Total</span>
+                      <span style={{ color: theme.primary }}>${finalTotal.toFixed(2)}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Payment Method Display */}
+              <div className="bg-orange-50 rounded-xl p-3 border border-orange-200">
+                <div className="flex items-center justify-center gap-2">
+                  <span className="text-2xl">💰</span>
+                  <span className={`${currentText.body} font-bold`} style={{ color: theme.primary }}>
+                    Cash on Delivery
+                  </span>
+                </div>
+              </div>
+
+              {/* Address Form */}
+              <div className="space-y-3">
+                <h3 className={`${currentText.body} font-bold`} style={{ color: theme.text }}>Delivery Address</h3>
+                
+                <div className="space-y-1">
+                  <label className={`${currentText.subheading} font-bold uppercase flex items-center gap-1`}
+                         style={{ color: theme.lightText }}>
+                    <MapPin size={12} /> Street Address *
+                  </label>
+                  <input 
+                    type="text" 
+                    required
+                    value={checkoutAddress.street}
+                    onChange={(e) => setCheckoutAddress({...checkoutAddress, street: e.target.value})}
+                    className="w-full bg-gray-50 border border-gray-200 rounded-lg py-2 px-3 text-gray-700 focus:outline-none focus:border-orange-400 focus:ring-1 focus:ring-orange-100 transition-all text-sm"
+                    placeholder="123 Main Street"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className={`${currentText.subheading} font-bold uppercase flex items-center gap-1`}
+                           style={{ color: theme.lightText }}>
+                      City *
+                    </label>
+                    <input 
+                      type="text" 
+                      required
+                      value={checkoutAddress.city}
+                      onChange={(e) => setCheckoutAddress({...checkoutAddress, city: e.target.value})}
+                      className="w-full bg-gray-50 border border-gray-200 rounded-lg py-2 px-3 text-gray-700 focus:outline-none focus:border-orange-400 focus:ring-1 focus:ring-orange-100 transition-all text-sm"
+                      placeholder="City"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className={`${currentText.subheading} font-bold uppercase flex items-center gap-1`}
+                           style={{ color: theme.lightText }}>
+                      State *
+                    </label>
+                    <input 
+                      type="text" 
+                      required
+                      value={checkoutAddress.state}
+                      onChange={(e) => setCheckoutAddress({...checkoutAddress, state: e.target.value})}
+                      className="w-full bg-gray-50 border border-gray-200 rounded-lg py-2 px-3 text-gray-700 focus:outline-none focus:border-orange-400 focus:ring-1 focus:ring-orange-100 transition-all text-sm"
+                      placeholder="State"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <label className={`${currentText.subheading} font-bold uppercase flex items-center gap-1`}
+                         style={{ color: theme.lightText }}>
+                    Zip Code *
+                  </label>
+                  <input 
+                    type="text" 
+                    required
+                    value={checkoutAddress.zipCode}
+                    onChange={(e) => setCheckoutAddress({...checkoutAddress, zipCode: e.target.value})}
+                    className="w-full bg-gray-50 border border-gray-200 rounded-lg py-2 px-3 text-gray-700 focus:outline-none focus:border-orange-400 focus:ring-1 focus:ring-orange-100 transition-all text-sm"
+                    placeholder="12345"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className={`${currentText.subheading} font-bold uppercase flex items-center gap-1`}
+                         style={{ color: theme.lightText }}>
+                    Phone Number *
+                  </label>
+                  <input 
+                    type="tel" 
+                    required
+                    value={checkoutAddress.phone}
+                    onChange={(e) => setCheckoutAddress({...checkoutAddress, phone: e.target.value})}
+                    className="w-full bg-gray-50 border border-gray-200 rounded-lg py-2 px-3 text-gray-700 focus:outline-none focus:border-orange-400 focus:ring-1 focus:ring-orange-100 transition-all text-sm"
+                    placeholder="(555) 123-4567"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className={`${currentText.subheading} font-bold uppercase flex items-center gap-1`}
+                         style={{ color: theme.lightText }}>
+                    Delivery Instructions (Optional)
+                  </label>
+                  <textarea 
+                    value={checkoutAddress.deliveryInstructions}
+                    onChange={(e) => setCheckoutAddress({...checkoutAddress, deliveryInstructions: e.target.value})}
+                    className="w-full bg-gray-50 border border-gray-200 rounded-lg py-2 px-3 text-gray-700 focus:outline-none focus:border-orange-400 focus:ring-1 focus:ring-orange-100 transition-all text-sm resize-none"
+                    placeholder="Special instructions for delivery..."
+                    rows="3"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-3 space-y-2">
+                <button 
+                  type="submit"
+                  className={`w-full ${isMobile ? 'py-2.5' : 'py-3'} rounded-lg font-bold shadow-lg transition-all hover:scale-[1.02] active:scale-[0.98]`}
+                  style={{ 
+                    background: theme.gradient,
+                    color: 'white'
+                  }}
+                >
+                  Place Order
+                </button>
+                <button 
+                  type="button"
+                  onClick={() => setShowCheckoutForm(false)}
+                  className={`w-full ${isMobile ? 'py-2' : 'py-2.5'} rounded-lg font-medium border-2 transition-all`}
+                  style={{ 
+                    borderColor: theme.primary,
+                    color: theme.primary,
+                    background: 'white'
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
+
 }

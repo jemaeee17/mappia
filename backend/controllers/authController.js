@@ -7,16 +7,24 @@ const signup = async (req, res) => {
   const { name, email, password, role } = req.body;
 
   try {
-    // Check if user already exists
     const existingUser = await User.findOne({ where: { email } });
     if (existingUser) {
       return res.status(400).json({ message: "Email already registered" });
     }
 
-    // Create new user
-    const newUser = await User.create({ name, email, password, role });
+    const approvalStatus =
+      role === "restaurant" || role === "rider"
+        ? "pending"
+        : "approved";
 
-    // Generate JWT token
+    const newUser = await User.create({
+      name,
+      email,
+      password,
+      role,
+      approvalStatus,
+    });
+
     const token = jwt.sign(
       { id: newUser.id, role: newUser.role },
       process.env.JWT_SECRET,
@@ -24,8 +32,17 @@ const signup = async (req, res) => {
     );
 
     res.status(201).json({
-      message: "User created successfully",
-      user: { id: newUser.id, name: newUser.name, email: newUser.email, role: newUser.role },
+      message:
+        approvalStatus === "pending"
+          ? "Account created. Waiting for admin approval."
+          : "User created successfully",
+      user: {
+        id: newUser.id,
+        name: newUser.name,
+        email: newUser.email,
+        role: newUser.role,
+        approvalStatus: newUser.approvalStatus,
+      },
       token,
     });
 
@@ -35,24 +52,41 @@ const signup = async (req, res) => {
   }
 };
 
+
 // Login controller
 const login = async (req, res) => {
   const { email, password } = req.body;
 
   try {
-    // Find user by email
     const user = await User.findOne({ where: { email } });
     if (!user) {
       return res.status(400).json({ message: "Invalid email or password" });
     }
 
-    // Compare password
+    console.log("LOGIN DEBUG", {
+      email,
+      passwordFromClient: password,
+      passwordLength: password?.length,
+      storedPassword: user.password,
+      compareResult: await bcrypt.compare(password, user.password),
+    });
+
+    // ✅ FIXED approval check
+    if (
+      user.role !== "admin" &&
+      (user.role === "restaurant" || user.role === "rider") &&
+      user.approvalStatus !== "approved"
+    ) {
+      return res.status(403).json({
+        message: "Your account is pending admin approval.",
+      });
+    }
+
     const isMatch = await bcrypt.compare(password, user.password);
     if (!isMatch) {
       return res.status(400).json({ message: "Invalid email or password" });
     }
 
-    // Generate JWT token
     const token = jwt.sign(
       { id: user.id, role: user.role },
       process.env.JWT_SECRET,
@@ -61,7 +95,13 @@ const login = async (req, res) => {
 
     res.status(200).json({
       message: "Login successful",
-      user: { id: user.id, name: user.name, email: user.email, role: user.role },
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        approvalStatus: user.approvalStatus,
+      },
       token,
     });
 
